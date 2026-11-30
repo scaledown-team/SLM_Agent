@@ -1,4 +1,6 @@
-# SLM Agent by ScaleDown
+# ScaleDown Agent
+
+> Formerly *SLM Agent*. The plugin id changed from `slm-agent` to `scaledown-agent`, so the slash commands are now `/scaledown-agent:evaluate` and `/scaledown-agent:optimize`. Existing installs: `/plugin uninstall slm-agent@scaledown`, then install `scaledown-agent@scaledown`.
 
 An MCP server + Claude Code plugin that scans your codebase for AI API calls and shows you exactly where and how to integrate [ScaleDown](https://scaledown.ai) SLMs to cut costs by up to 95%.
 
@@ -36,8 +38,8 @@ Discover -> Plan -> Tune (gate) -> Eval vs. baseline -> Migrate -> Verify
 export SCALEDOWN_API_KEY=...          # free key + 50M tokens: https://scaledown.ai/dashboard
 ```
 ```
-/slm-agent:evaluate                   # 1. find calls, write scaledown-report.md, tune prompts, migrate
-/slm-agent:optimize                   # 2. (re)tune one call site's prompt against your own samples
+/scaledown-agent:evaluate                   # 1. find calls, write scaledown-report.md, tune prompts, migrate
+/scaledown-agent:optimize                   # 2. (re)tune one call site's prompt against your own samples
 ```
 Then run your app. The API is served from `https://api.scaledown.ai`; the chat-completions models
 (`extract`, `summarize`, `toolcall`) are OpenAI-compatible under `https://api.scaledown.ai/v1`, so an
@@ -55,7 +57,7 @@ First add the ScaleDown marketplace:
 
 Then install the plugin:
 ```
-/plugin install slm-agent@scaledown
+/plugin install scaledown-agent@scaledown
 ```
 
 Finally, reload your plugins:
@@ -63,14 +65,14 @@ Finally, reload your plugins:
 /reload-plugins
 ```
 
-You are now ready to use the SLM Agent. Go to any project and run:
+You are now ready to use the ScaleDown Agent. Go to any project and run:
 
 ```
-/slm-agent:evaluate    # find & migrate AI calls to ScaleDown SLMs
-/slm-agent:optimize    # tune a ScaleDown prompt against your own data
+/scaledown-agent:evaluate    # find & migrate AI calls to ScaleDown SLMs
+/scaledown-agent:optimize    # tune a ScaleDown prompt against your own data
 ```
 
-The plugin automatically configures the MCP server and registers the `/slm-agent:evaluate` and `/slm-agent:optimize` skills. No further setup needed.
+The plugin automatically configures the MCP server and registers the `/scaledown-agent:evaluate` and `/scaledown-agent:optimize` skills. No further setup needed.
 
 ### Cursor
 
@@ -97,7 +99,7 @@ Cursor natively loads [Agent Skills](https://cursor.com/docs/skills) — the sam
    - `npm install @scaledown/migration-agent` in your project (skills land in `node_modules/@scaledown/migration-agent/.agents/skills/` — copy or symlink that `optimize/` folder into your project's own `.agents/skills/optimize/` so Cursor's project-scoped loader picks it up), or
    - clone [github.com/scaledown-team/SLM_Agent](https://github.com/scaledown-team/SLM_Agent) and copy `.agents/skills/optimize/` into your project's `.agents/skills/` directly.
 2. Restart Cursor (or reload the window) so it re-scans skill directories.
-3. In Cursor's Agent chat, ask it to *"optimize my ScaleDown prompt"* (or similar) — it discovers and runs the `optimize` skill, driving the same phased tuning loop (sample ingestion, error clustering, targeted iteration, final report) as `/slm-agent:optimize` does in Claude Code. It runs with whichever model you've selected in Cursor, not just Claude.
+3. In Cursor's Agent chat, ask it to *"optimize my ScaleDown prompt"* (or similar) — it discovers and runs the `optimize` skill, driving the same phased tuning loop (sample ingestion, error clustering, targeted iteration, final report) as `/scaledown-agent:optimize` does in Claude Code. It runs with whichever model you've selected in Cursor, not just Claude.
 
 The `evaluate` skill is exposed the same way, but its instructions call the `scaledown-migration-agent` MCP tools above (keep that server name so the skill's tool names resolve) for codebase scanning and report generation, so configure the MCP server too if you want to use `evaluate` in Cursor. `optimize` has no MCP dependency — it only needs shell/file access, which Cursor's agent already has.
 
@@ -176,7 +178,7 @@ The report header looks like:
 | complex | 1 |
 ```
 
-## Prompt optimization (`/slm-agent:optimize`)
+## Prompt optimization (`/scaledown-agent:optimize`)
 
 Migrating a call to `sd_extract` / `sd_classify` / `sd_summarize` / `sd_toolcall` / `sd_compress`
 is only half the job. The other half, which `evaluate` runs *before* it signs off a migration, is making the SLM's output match — or beat — the frontier
@@ -209,7 +211,7 @@ to the ScaleDown endpoint you provide a key for.
 
 ```
 export SCALEDOWN_API_KEY=...
-/slm-agent:optimize
+/scaledown-agent:optimize
 ```
 
 ## Integration flavours
@@ -236,7 +238,7 @@ export SCALEDOWN_API_KEY=...
 | 429 / 502 / 503 | Transient. The templates retry with exponential backoff; do not fall back to a guess |
 | `finish_reason: "length"` on summarize | The 1000-token cap was hit; tighten the instructions or shorten the input |
 | Empty `entities` | Phrase descriptions as instructions ("Find the ..."), check the `threshold`, and tune with `optimize` |
-| Quality worse than your old model | You probably reused the old prompt. Run `/slm-agent:optimize` |
+| Quality worse than your old model | You probably reused the old prompt. Run `/scaledown-agent:optimize` |
 
 ## Supported providers
 
