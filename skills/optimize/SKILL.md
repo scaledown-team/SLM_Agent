@@ -2,7 +2,7 @@
 name: optimize
 description: >
   Optimize the prompt you pass to a ScaleDown SLM (extract, classify, summarize,
-  or compress) and benchmark it against a baseline — the frontier-model output it
+  toolcall, or compress), including Jev / other-decision-model migrations and benchmark it against a baseline — the frontier-model output it
   replaced, or your ground truth — on the user's own data. Collects sample data
   and a ScaleDown API key; if the user has no samples, walks them through creating
   and validating a small labeled set first. Clusters the errors (with FP/FN
@@ -39,6 +39,24 @@ everything from the user's own data.
 > empty token instead of a particular value") is specific to the dataset it came
 > from. Your job each time is to *rediscover* what's true for *this* user's
 > baseline and task — the method is fixed, the conclusions are not.
+
+## Tuning is not optional, and it comes first
+
+Prompts, rubrics, label sets, entity descriptions and tool descriptions written for
+another model (GPT, Claude, **TypeSafe Jev**, a fine-tuned classifier) are *drafts* for a
+ScaleDown model. They do not transfer. Someone migrating from Jev or another decision model
+must not reuse their old criteria as-is:
+
+- Treat the old prompt only as (a) a starting point you **rewrite** for ScaleDown conventions
+  and (b) the source of baseline labels/outputs to measure against.
+- The first lever is almost always the rubric / description wording, before anything else.
+- This skill runs **before** integration is signed off and before any head-to-head eval is
+  quoted to the user. Call `get_tuning_requirements` (MCP) for the metric, minimum sample size
+  and levers for the task type.
+- Do not tell the user a call site is ready to ship until a tuned winner is confirmed in
+  Phase 6, or the user explicitly waives tuning. Report the status as `tuned` / `waived` so the
+  evaluate skill can record it (`tuning_status`, `tuning_report` = the path to
+  `scaledown-eval/optimization-report.md`).
 
 Work through the phases in order. Do not skip ahead. **Never send the user's
 sample data anywhere except the ScaleDown API endpoint they provide a key for.**
@@ -108,7 +126,7 @@ Collect what you can from the conversation first; only ask for what's missing.
 2. **Task type** — `extract`, `classify`, `summarize`, or `compress`. If unclear,
    infer from what they migrated (read `scaledown-report.md` if present) and
    confirm. This selects the endpoint, the prompt shape, and the metric.
-3. **Base URL** — default `https://api.scaledown.xyz`. Ask only if custom.
+3. **Base URL** — default `https://api.scaledown.ai`. Ask only if custom.
 4. **Success criterion** — ask what "good" means to them (match the old model?
    hit a specific field/class? shorter output? faithful summary?). This becomes
    the primary metric if it differs from the table above.
@@ -384,6 +402,8 @@ further rounds on autopilot once the bar is met.
 - Prefer the user's real data over synthetic; mark synthetic clearly.
 - "Already within noise — no change needed" is a legitimate result — offer to
   stop as soon as it's true, don't iterate by default.
+- **Don't reuse the user's old prompt unchanged** (especially Jev criteria); rewrite it,
+  then tune. Quote the old prompt only as the baseline source.
 - Keep generated files under `scaledown-eval/`; don't touch the user's app code
   here (that's the migrate step's job).
 
@@ -439,6 +459,40 @@ Instantiations of the general method. Use the one matching the task type.
   short), missing must-keep facts (name them), or hallucination (constrain to
   source). One dimension per round.
 
+### classify — migrating from Jev / the Decisions API
+- **Characterize:** for each Jev question, record its type. `choice` = single-label set;
+  `noul` = one yes/no probability; `score` = ordered levels. Baseline = Jev's own `answers`
+  on the samples (choice → option, noul → probability, score → expected value).
+- **Rewrite, don't copy:** turn each `choice` option's criteria into a positive, specific,
+  independent yes/no rubric; each `noul` instruction into a single yes/no question; each
+  `score` into 2–10 ordered, non-overlapping level descriptions. Remove negations and overlap.
+- **Metric:** `choice` → Macro-F1 + confusion matrix vs Jev's chosen option; `noul` →
+  agreement at your decision threshold + calibration (Brier / reliability bins) vs Jev;
+  `score` → mean absolute error of expected value, and rank correlation (Spearman) vs Jev.
+  Keep one metric per question; do not average across question types.
+- **Iterate:** rubric wording first, then merge/drop labels the model cannot separate
+  (≤ 20), then tune the decision threshold on a held-out split.
+- **Ship via:** `POST /v1/scaledown` (same shape as Jev) or `/classify`; the tuned rubrics
+  are what goes into the code.
+
+### toolcall
+- **Characterize:** the tool inventory (names, descriptions, parameter schemas), the
+  distribution of tools actually called, and the ambiguous pairs (tools with overlapping
+  intent). Baseline = the tool call your frontier model made (name + arguments).
+- **Metric:** tool-name accuracy, argument exact-match per parameter (normalized), and
+  schema-valid rate (always 100% for toolcall; it validates, so that's a sanity check), plus
+  median latency. Score name accuracy and args separately: a right tool with wrong
+  arguments is a different failure than a wrong tool.
+- **Watch for:** toolcall cannot decline and returns exactly one call, so inputs where the
+  baseline answered in prose, called several tools, or called none are *out of scope*: list
+  them for the user instead of counting them as failures.
+- **Iterate:** put formats and units in parameter descriptions; use `enum` for closed
+  vocabularies; mark only truly required parameters `required`; split a tool that
+  covers two intents; add a system message of disambiguation rules for the confused pairs.
+  One change per round.
+- **Image/PDF requests:** samples may include images/files in the message content parts;
+  keep them in the samples as-is.
+
 ### compress
 - **Characterize:** context sizes and the downstream task the compressed context
   feeds; capture the downstream question + correct answer per sample.
@@ -454,7 +508,7 @@ Instantiations of the general method. Use the one matching the task type.
 
 ## Appendix — ScaleDown API reference
 
-Exact shapes the harness must use. Base URL default `https://api.scaledown.xyz`
+Exact shapes the harness must use. Base URL default `https://api.scaledown.ai`
 (override with `SCALEDOWN_BASE_URL`). Auth header is **`x-api-key`** on every
 request (`/v1/chat/completions` also accepts `Authorization: Bearer`).
 `Content-Type: application/json`. Extract and summarize go through the
@@ -463,8 +517,9 @@ paths with no `/v1/` prefix. Source of truth:
 https://docs.scaledown.ai/api-reference/ — verify there if a shape looks off, as
 the API may evolve.
 
-All four accept text input (this skill uses text); they also accept a base64
-`document` + `document_mime_type` (JPEG/PNG/TIFF/PDF, OCR'd server-side).
+extract / classify / summarize accept text input (this skill uses text) and also a base64
+`document` + `document_mime_type` (JPEG/PNG/TIFF/PDF, read server-side). toolcall accepts
+text, image and file content parts inside `messages`.
 
 ### extract — `POST /v1/chat/completions`, `model: "extract"`
 The **prompt file** is the `entities` object: each key is an entity/field name,
@@ -522,6 +577,37 @@ Parsed choices[0].message.content:
 The tunable prompt here is the system-message instructions (a single string,
 not per-field). `max_tokens` is capped at 1000; `finish_reason: "length"` means
 the summary was cut off.
+
+### toolcall — `POST /v1/chat/completions`, `model: "toolcall"`
+```json
+Request:  {"model": "toolcall",
+           "messages": [{"role": "user", "content": "<request>"}],
+           "tools": [{"type": "function", "function": {"name": "...", "description": "...",
+                      "parameters": {"type": "object", "properties": {...}, "required": [...]}}}],
+           "tool_choice": "auto"}
+Response: {"choices": [{"message": {"content": null,
+                        "tool_calls": [{"id": "call_...", "type": "function",
+                                        "function": {"name": "...", "arguments": "<JSON string>"}}]},
+                        "finish_reason": "tool_calls"}],
+           "usage": {"prompt_tokens": <n>, "completion_tokens": <n>}}
+```
+Exactly one tool call; `function.arguments` is a JSON string that always validates against
+that tool's schema. Not supported (400): `stream`, `response_format`, `tool_choice: "none"`,
+empty `tools`; max 64 tools. The tunable prompt is the tool/parameter descriptions plus an
+optional system message.
+
+### Decisions (Jev-compatible) — `POST /v1/scaledown`
+```json
+Request:  {"model": "classify-1", "state": "<text>",
+           "questions": {"q1": {"type": "choice", "criteria": {"a": "...", "b": "..."}},
+                         "q2": {"type": "noul", "instructions": "<yes/no question>"},
+                         "q3": {"type": "score", "criteria": ["lowest", "...", "highest"]}}}
+Response: {"answers": {"q1": {"type": "choice", "choice": "a", "probabilities": {...}, "confidence": <n>},
+                       "q2": {"type": "noul", "noul": <P(yes)>},
+                       "q3": {"type": "score", "score": <expected level index>}},
+           "usage": {...}}
+```
+Only `state.text` / `state.document` are read. `score` criteria is an ordered array (2–10).
 
 ### compress — `POST /compress/raw/`
 Note the trailing slash. Different body shape from the others.

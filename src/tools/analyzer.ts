@@ -1,4 +1,5 @@
-import type { OpportunityType } from "./templates.js";
+import type { OpportunityType, TuningStatus } from "./capabilities.js";
+import { MODELS, NOT_A_FIT_GLOBAL, COMMON_ERRORS, TUNING } from "./capabilities.js";
 
 // ── Shared types (filled in by Claude, not by heuristics) ────────────────────
 
@@ -42,6 +43,10 @@ export interface Finding {
   opportunities: Opportunity[];
   complexity: ComplexityAnalysis;
   code_snippet: string;
+  /** untuned (default) | tuned | waived. A site is only Ready once tuned or explicitly waived. */
+  tuning_status?: TuningStatus;
+  /** path to the optimization report that justifies `tuned` */
+  tuning_report?: string;
 }
 
 // ── Standardised report schema (version "1") ─────────────────────────────────
@@ -60,6 +65,8 @@ export interface ReportFinding {
   }>;
   decomposition: DecompositionStep[] | null;
   snippet_preview: string;
+  tuning_status: TuningStatus;
+  tuning_report: string | null;
 }
 
 export interface ArchitectureOverview {
@@ -139,9 +146,11 @@ export function buildReport(
       })),
       decomposition: f.complexity?.decomposition ?? null,
       snippet_preview: f.code_snippet.split("\n").slice(0, 3).join("\n"),
+      tuning_status: f.tuning_status ?? "untuned",
+      tuning_report: f.tuning_report ?? null,
     })),
     api: {
-      base_url: "https://api.scaledown.xyz",
+      base_url: "https://api.scaledown.ai",
       auth: "x-api-key: $SCALEDOWN_API_KEY",
       docs_url: "https://docs.scaledown.ai/api-reference/",
     },
@@ -151,24 +160,29 @@ export function buildReport(
 // ── Migration plan markdown ───────────────────────────────────────────────────
 
 const ORDER: OpportunityType[] = [
+  "tool_routing",
   "classification",
   "extraction",
   "summarization",
   "compression",
 ];
 const TITLES: Record<OpportunityType, string> = {
+  tool_routing: "Replace Tool-Routing Calls with `sd_toolcall`",
   classification: "Replace Classification Calls with `sd_classify`",
   extraction: "Replace Extraction Calls with `sd_extract`",
   summarization: "Replace Summarization Calls with `sd_summarize`",
   compression: "Add Context Compression with `sd_compress`",
 };
 const SAVINGS: Record<OpportunityType, string> = {
+  tool_routing: "$0.05/1M input, $0 output; ~750 ms median",
   classification: "~95% per call",
   extraction: "~95% per call",
   summarization: "~90% per call",
   compression: "50–70% on context tokens",
 };
 const ACTIONS: Record<OpportunityType, string> = {
+  tool_routing:
+    "Replace the frontier LLM call with a POST to `/v1/chat/completions` (`model: \"toolcall\"`) using the same `messages` and `tools`; read the single `tool_calls[0]`. Keep a frontier model for any step that writes prose.",
   classification:
     "Replace the frontier LLM call with a POST to `/classify`.",
   extraction:
@@ -181,6 +195,7 @@ const ACTIONS: Record<OpportunityType, string> = {
 
 function slmName(type: OpportunityType): string {
   const map: Record<OpportunityType, string> = {
+    tool_routing: "sd_toolcall → POST /v1/chat/completions (model: toolcall)",
     compression: "sd_compress → POST /compress/raw/",
     classification: "sd_classify → POST /classify",
     extraction: "sd_extract → POST /v1/chat/completions (model: extract)",
@@ -257,6 +272,31 @@ ${complexRows}
 
 `;
 
+  // Prompt tuning gate: every call site is Untuned until optimize has run.
+  {
+    const rows = report.findings
+      .map((f) => `| \`${f.file}\` | ${f.line ?? "?"} | ${f.opportunities.map((o) => o.type).join(", ")} | ${
+        f.tuning_status === "tuned"
+          ? `Tuned${f.tuning_report ? ` (\`${f.tuning_report}\`)` : ""}`
+          : f.tuning_status === "waived"
+            ? "Waived by user"
+            : "**Untuned**"
+      } |`)
+      .join("\n");
+    const untuned = report.findings.filter((f) => f.tuning_status === "untuned").length;
+    md += `## Prompt tuning status
+
+> **Do not ship prompts, rubrics or tool descriptions written for another model as-is** (GPT, Claude, Jev, ...). They are drafts. Run \`/slm-agent:optimize\` on each call site against your own samples, then use the tuned winner. A call site is only **Ready** once it is Tuned (or you explicitly waive tuning).
+
+**${untuned} of ${report.findings.length} call sites are untuned.**
+
+| File | Line | Opportunity | Status |
+|---|---|---|---|
+${rows}
+
+`;
+  }
+
   let sectionNum = 1;
   for (const type of ORDER) {
     if (!byType[type]) continue;
@@ -312,11 +352,30 @@ ${f.complexity
     }
   }
 
+  // Limits, non-fits and tuning levers, straight from the capabilities module.
+  md += `## ${sectionNum++}. Model limits and what is NOT a fit
+
+| Model | Endpoint | Limits |
+|---|---|---|
+${MODELS.map((m) => `| \`${m.sd_name}\` | ${m.endpoint} | ${m.limits.join(" ")} |`).join("\n")}
+
+**Keep these on a frontier LLM:**
+
+${NOT_A_FIT_GLOBAL.map((n) => `- ${n}`).join("\n")}
+
+### What to tune per model
+
+| Model | Prompt surface | Metric | First levers |
+|---|---|---|---|
+${TUNING.map((t) => `| \`${slmName(t.opportunity_type).split(" ")[0]}\` | ${t.prompt_surface} | ${t.metric} | ${t.levers.slice(0, 2).join("; ")} |`).join("\n")}
+
+`;
+
   md += `## ScaleDown HTTP API
 
 All ScaleDown SLMs are called via REST. No SDK required.
 
-**Base URL:** \`https://api.scaledown.xyz\`
+**Base URL:** \`https://api.scaledown.ai\`
 **Auth:** \`x-api-key: $SCALEDOWN_API_KEY\` (\`/v1/chat/completions\` also accepts \`Authorization: Bearer $SCALEDOWN_API_KEY\`)
 **Docs:** https://docs.scaledown.ai/api-reference/
 
@@ -399,6 +458,49 @@ x-api-key: $SCALEDOWN_API_KEY
 \`\`\`
 
 Response: a standard \`chat.completion\`. Parse \`choices[0].message.content\` (a JSON string) to get \`{ "summary": "...", "input_chars": 4200, "output_chars": 380, "latency_ms": 120, "input_tokens": 1050, "finish_reason": "stop", "notice": null, "ocr_text": null }\` and read \`summary\`. \`max_tokens\` is capped at 1000; \`finish_reason: "length"\` means the summary was cut off.
+
+### sd_toolcall
+
+\`\`\`http
+POST /v1/chat/completions
+Content-Type: application/json
+x-api-key: $SCALEDOWN_API_KEY
+
+{
+  "model": "toolcall",
+  "messages": [{ "role": "user", "content": "Book Le Petit Bistro for 2 tonight at 8pm" }],
+  "tools": [{ "type": "function", "function": { "name": "book_restaurant", "description": "Book a table", "parameters": { "type": "object", "properties": { "restaurant": { "type": "string" }, "party_size": { "type": "integer" }, "time": { "type": "string" } }, "required": ["restaurant", "party_size", "time"] } } }]
+}
+\`\`\`
+
+Response: a standard \`chat.completion\` with \`content: null\` and exactly one \`choices[0].message.tool_calls[0]\` (\`function.name\` is always one of your tools; \`function.arguments\` is a JSON string that validates against its schema). \`finish_reason\` is always \`"tool_calls"\`. Not supported (400): \`stream\`, \`response_format\`, \`tool_choice: "none"\`, empty \`tools\`; max 64 tools. Accepts text, image (url/base64) and file inputs in messages.
+
+### Decisions API (Jev-compatible classify)
+
+\`\`\`http
+POST /v1/scaledown
+{ "model": "classify-1", "state": "<text>", "questions": { "category": { "type": "choice", "criteria": { "billing": "..." } }, "angry": { "type": "noul", "instructions": "..." }, "severity": { "type": "score", "criteria": ["low", "mid", "high"] } } }
+\`\`\`
+
+Response: \`{ "answers": { "category": { "type": "choice", "choice": "billing", "probabilities": {...}, "confidence": 0.9 }, "angry": { "type": "noul", "noul": 0.12 }, "severity": { "type": "score", "score": 1.43 } }, "usage": {...} }\`
+
+### Batch API
+
+\`\`\`http
+POST /v1/batches        # JSONL, max 50 lines: {"custom_id","method":"POST","url":"/v1/chat/completions","body":{"model":"extract|summarize|classify", ...}}
+GET  /v1/batches/{id}   # poll until status is completed | failed
+GET  /v1/batches/{id}/output   # JSONL, one line per custom_id; parse choices[0].message.content as JSON
+\`\`\`
+
+### OpenAI SDK / OpenRouter
+
+Point an unmodified OpenAI client at \`https://api.scaledown.ai/v1\` with your ScaleDown key and \`model\` set to \`extract\`, \`summarize\` or \`toolcall\` (\`-1\` suffix pins version 1). Also listed on OpenRouter as \`scaledown/<model>\`.
+
+### Errors
+
+| Status | Meaning | Fix |
+|---|---|---|
+${COMMON_ERRORS.map((e) => `| ${e.status} | ${e.meaning} | ${e.fix} |`).join("\n")}
 
 Get a free API key (50M tokens free) at: https://scaledown.ai/dashboard
 
