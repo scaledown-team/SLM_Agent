@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { startHttpServer } from "./http.js";
 import { z } from "zod";
 import { getDetectionPatterns, getFeaturePatterns } from "./tools/patterns.js";
 import { getBestTemplate, listVariants } from "./tools/templates.js";
@@ -20,6 +21,16 @@ const { version } = JSON.parse(
   readFileSync(new URL("../package.json", import.meta.url), "utf8")
 ) as { version: string };
 
+/**
+ * Builds a fully-registered server. `remote` is true when serving over HTTP:
+ * the process then runs on a shared host, not the user's machine, so the one
+ * tool that writes to the local filesystem (save_migration_report) is not
+ * registered and the plan is returned inline for the client to save itself.
+ *
+ * The body is deliberately not re-indented: several tool descriptions are
+ * multi-line template literals whose content must stay byte-for-byte identical.
+ */
+function createServer({ remote = false }: { remote?: boolean } = {}): McpServer {
 const server = new McpServer({
   name: "scaledown-migration-agent",
   version,
@@ -283,7 +294,9 @@ Call this after you have analyzed all AI API call sites in the codebase.
 The plan includes an architecture overview, summary table, complexity breakdown,
 per-opportunity sections with confidence levels, a Prompt tuning status table (every call site is
 Untuned until optimize has run), complex call decompositions, model limits / non-fits and the HTTP API reference.
-The markdown is returned as text — use save_migration_report to persist it to disk.`,
+${remote
+  ? "The markdown is returned as text. Save it into the project yourself (this server is remote and cannot write to your filesystem)."
+  : "The markdown is returned as text — use save_migration_report to persist it to disk."}`,
   {
     findings: z
       .array(findingSchema)
@@ -369,6 +382,7 @@ function normalizeProjectRoot(projectRoot: string): string | undefined {
   return p && isAbsolute(p) ? p : undefined;
 }
 
+if (!remote) {
 server.tool(
   "save_migration_report",
   `Saves the migration report as a markdown file inside the user's project.
@@ -430,12 +444,41 @@ Returns the absolute path of the saved file.`,
     }
   }
 );
+}
+
+return server;
+}
 
 // ── Start server ──────────────────────────────────────────────────────────────
 
+function argValue(flag: string): string | undefined {
+  const i = process.argv.indexOf(flag);
+  return i >= 0 ? process.argv[i + 1] : undefined;
+}
+
 async function main() {
+  const http =
+    process.argv.includes("--http") ||
+    (process.env.TRANSPORT ?? "").toLowerCase() === "http";
+
+  if (http) {
+    const port = Number(argValue("--port") ?? process.env.PORT ?? 3000);
+    if (!Number.isInteger(port) || port < 0 || port > 65535) {
+      throw new Error(`Invalid port: ${argValue("--port") ?? process.env.PORT}`);
+    }
+    await startHttpServer({
+      createServer: () => createServer({ remote: true }),
+      port,
+      // Loopback by default; set --host 0.0.0.0 (or HOST) to expose it, e.g. in a container.
+      host: argValue("--host") ?? process.env.HOST ?? "127.0.0.1",
+      authToken: process.env.MCP_AUTH_TOKEN || undefined,
+      version,
+    });
+    return;
+  }
+
   const transport = new StdioServerTransport();
-  await server.connect(transport);
+  await createServer().connect(transport);
 }
 
 main().catch((err) => {

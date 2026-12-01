@@ -307,6 +307,10 @@ an array of steps:
    - `markdown`: the exact string returned by `generate_migration_plan`
    - `project_root`: the absolute path from step 1
    **Do this before printing anything to the user.**
+   If `save_migration_report` is not available (the agent is connected to a
+   remote HTTP server, which cannot write to your filesystem), write the same
+   markdown to `<project_root>/scaledown-report.md` yourself with your file-write
+   tool instead.
 
 4. Confirm to the user: "Report saved to `scaledown-report.md`."
    Then print a short human-readable summary (not the full markdown):

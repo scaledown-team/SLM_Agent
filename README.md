@@ -296,6 +296,35 @@ npm run dev         # run without compiling (via tsx)
 
 Sign up at [scaledown.ai/dashboard](https://scaledown.ai/dashboard) — **50 million free tokens** included.
 
+## Remote mode (Streamable HTTP)
+
+By default the agent is a local stdio server. To run it as a remote MCP server instead, for example behind an MCP gateway or federation layer such as agentgateway, start it in HTTP mode:
+
+```bash
+npx -y @scaledown/migration-agent --http --port 3000 --host 0.0.0.0
+# or: TRANSPORT=http PORT=3000 HOST=0.0.0.0 npx -y @scaledown/migration-agent
+```
+
+| | |
+|---|---|
+| Endpoint | `POST http://<host>:<port>/mcp` (Streamable HTTP, JSON-RPC) |
+| Health check | `GET /healthz` returns `{"status":"ok",...}` |
+| Defaults | `--port 3000` (`PORT`), `--host 127.0.0.1` (`HOST`, loopback only until you set it) |
+| Auth | Set `MCP_AUTH_TOKEN` and every `/mcp` request must send `Authorization: Bearer <token>`. Leave it unset if your gateway handles auth. |
+| State | Stateless: no sessions, so any number of replicas can sit behind a load balancer. `GET`/`DELETE` on `/mcp` return 405. |
+
+Point your gateway or client at the URL:
+
+```json
+{ "mcpServers": { "scaledown-migration-agent": { "type": "http", "url": "https://your-host/mcp" } } }
+```
+
+Differences from stdio mode:
+- `save_migration_report` is not exposed, because the server runs on a different machine from your code. `generate_migration_plan` returns the markdown and the calling agent saves it as `scaledown-report.md` itself.
+- Everything else (detection patterns, templates, capabilities, tuning requirements) is identical. The server never reads your code and needs no ScaleDown API key.
+
+A `Dockerfile` is included: `docker build -t scaledown-agent . && docker run -p 3000:3000 -e MCP_AUTH_TOKEN=... scaledown-agent`.
+
 ## Extending to other IDEs
 
 - **Codex (OpenAI)**: Add to `~/.codex/config.toml`:
