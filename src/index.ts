@@ -2,8 +2,13 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { getDetectionPatterns } from "./tools/patterns.js";
-import { getBestTemplate } from "./tools/templates.js";
+import { getDetectionPatterns, getFeaturePatterns } from "./tools/patterns.js";
+import { getBestTemplate, listVariants } from "./tools/templates.js";
+import {
+  OPPORTUNITY_TYPES,
+  getCapabilities,
+  getTuningRequirements,
+} from "./tools/capabilities.js";
 import { generateMigrationPlanMarkdown } from "./tools/analyzer.js";
 import type { Finding, ArchitectureOverview } from "./tools/analyzer.js";
 import { writeFileSync, mkdirSync, readFileSync } from "fs";
@@ -31,7 +36,10 @@ Returns patterns for both Python and TypeScript/JavaScript.
 Each provider has import_patterns (decide whether a file uses the provider),
 call_patterns (locate the call lines; generic names only count when the file also
 imports the provider) and strong_call_patterns (distinctive enough to count alone).
-See usage_guide.rules.`,
+See usage_guide.rules.
+Also returns task_shape_signals: greppable hints for what a call is doing (tool calling,
+structured output, Jev decisions, bulk processing, image/PDF input, classification or
+summarization prompts, RAG context) so you can pick the right ScaleDown model and variant.`,
   {
     language: z
       .enum(["python", "typescript", "javascript", "all"])
@@ -47,6 +55,7 @@ See usage_guide.rules.`,
 
     const result = {
       patterns,
+      task_shape_signals: getFeaturePatterns(),
       usage_guide: {
         bash_example:
           "grep -rn --include='*.py' 'chat\\.completions\\.create' ./src",
@@ -86,8 +95,10 @@ server.tool(
   "get_integration_template",
   `Returns a concrete before/after code template showing exactly how to integrate
 ScaleDown for a specific opportunity type, AI provider, and language.
-Use this to get the exact code changes to make in a file. Every template calls the
-ScaleDown HTTP API directly (no SDK). If no template exists for the exact provider,
+Use this to get the exact code changes to make in a file. Templates call the ScaleDown
+HTTP API directly (no ScaleDown SDK); the sdk variant points the unmodified OpenAI SDK
+at ScaleDown. EVERY template is an UNTUNED DRAFT: its prompts (rubrics, descriptions, tool
+descriptions) must be tuned with the optimize skill before shipping. If no template exists for the exact provider,
 the closest one is returned with exact_match: false — its after_snippet still
 applies, only before_snippet shows a different provider's SDK.
 
@@ -95,10 +106,14 @@ Opportunity types:
 - compression:     Add sd_compress before an LLM call to reduce context tokens 50-70%
 - classification:  Replace an LLM classification call with sd_classify (~95% cheaper)
 - extraction:      Replace an LLM extraction call with sd_extract (~95% cheaper)
-- summarization:   Replace an LLM summarization call with sd_summarize (~90% cheaper)`,
+- summarization:   Replace an LLM summarization call with sd_summarize (~90% cheaper)
+- tool_routing:    Replace an LLM tool/function-calling call with sd_toolcall (schema-valid, ~750 ms)
+
+Optional variant (default http): sdk (OpenAI SDK pointed at ScaleDown), schema (extract with
+json_schema + classification keys), document (image/PDF input), multilabel, batch, decisions (Jev).`,
   {
     opportunity_type: z
-      .enum(["compression", "classification", "extraction", "summarization"])
+      .enum(OPPORTUNITY_TYPES)
       .describe("The type of ScaleDown integration to apply."),
     provider: z
       .string()
@@ -108,12 +123,17 @@ Opportunity types:
     language: z
       .enum(["python", "typescript"])
       .describe("Programming language."),
+    variant: z
+      .enum(["http", "sdk", "schema", "document", "multilabel", "batch", "decisions"])
+      .optional()
+      .describe("Template flavour. Omit for the default (http)."),
   },
-  async ({ opportunity_type, provider, language }) => {
+  async ({ opportunity_type, provider, language, variant }) => {
     const match = getBestTemplate(
       opportunity_type as OpportunityType,
       provider,
-      language
+      language,
+      variant
     );
 
     if (!match) {
@@ -136,6 +156,10 @@ Opportunity types:
 
     const { template, exact_match } = match;
     const notes: string[] = [];
+    if (variant && template.variant !== variant)
+      notes.push(
+        `No "${variant}" variant exists for ${opportunity_type}; returning "${template.variant}". Available variants: ${listVariants(opportunity_type as OpportunityType).join(", ")}.`
+      );
     if (template.provider !== provider.toLowerCase())
       notes.push(
         `No ${provider} template exists; before_snippet shows the ${template.provider} SDK. The after_snippet (the ScaleDown call) is the same for every provider — adapt the surrounding code to ${provider}.`
@@ -155,6 +179,7 @@ Opportunity types:
               exact_match,
               matched_provider: template.provider,
               matched_language: template.language,
+              available_variants: listVariants(opportunity_type as OpportunityType),
               ...(notes.length ? { match_note: notes.join(" ") } : {}),
               ...template,
             },
@@ -169,19 +194,15 @@ Opportunity types:
 
 // ── Tool 3: generate_migration_plan ──────────────────────────────────────────
 
-const OPPORTUNITY_TYPES = [
-  "compression",
-  "classification",
-  "extraction",
-  "summarization",
-] as const;
-
 // Models often use the short verb forms; accept them and store the long names.
 const SHORT_SLM_TYPES: Record<string, OpportunityType> = {
   compress: "compression",
   classify: "classification",
   extract: "extraction",
   summarize: "summarization",
+  toolcall: "tool_routing",
+  tool_call: "tool_routing",
+  tools: "tool_routing",
 };
 
 const decompositionStepSchema = z
@@ -213,7 +234,7 @@ const findingSchema = z.object({
   provider: z.string(),
   opportunities: z.array(
     z.object({
-      type: z.enum(["compression", "classification", "extraction", "summarization"]),
+      type: z.enum(OPPORTUNITY_TYPES),
       confidence: z.enum(["high", "medium", "low"]),
       reason: z.string(),
       estimated_savings: z.string(),
@@ -231,6 +252,16 @@ const findingSchema = z.object({
         .describe("Steps for multi-task calls (score >= 3). Omit or null for single-task calls."),
     }),
   code_snippet: z.string(),
+  tuning_status: z
+    .enum(["untuned", "tuned", "waived"])
+    .optional()
+    .describe(
+      "Prompt-tuning gate. Default 'untuned'. Set 'tuned' only after optimize produced a winning prompt (pass tuning_report); 'waived' only if the user explicitly declined tuning."
+    ),
+  tuning_report: z
+    .string()
+    .optional()
+    .describe("Path to the optimization-report.md that justifies tuning_status 'tuned'."),
 });
 
 const architectureOverviewSchema = z.object({
@@ -250,7 +281,8 @@ server.tool(
   `Generates a structured markdown migration plan from a list of findings.
 Call this after you have analyzed all AI API call sites in the codebase.
 The plan includes an architecture overview, summary table, complexity breakdown,
-per-opportunity sections with confidence levels, complex call decompositions, and setup instructions.
+per-opportunity sections with confidence levels, a Prompt tuning status table (every call site is
+Untuned until optimize has run), complex call decompositions, model limits / non-fits and the HTTP API reference.
 The markdown is returned as text — use save_migration_report to persist it to disk.`,
   {
     findings: z
@@ -279,6 +311,46 @@ The markdown is returned as text — use save_migration_report to persist it to 
       content: [{ type: "text", text: plan }],
     };
   }
+);
+
+// ── Tool 5: get_scaledown_capabilities ───────────────────────────────────────
+
+server.tool(
+  "get_scaledown_capabilities",
+  `Returns the authoritative, docs-derived description of every ScaleDown model: endpoint,
+model ids, what it replaces, limits, accepted inputs, pricing and what is NOT a fit
+(for example toolcall: one call per response, no streaming; summarize: 1000-token cap;
+classify: 20 labels). Also lists the Decisions (Jev-compatible) and Batch APIs, OpenAI
+SDK / OpenRouter compatibility, and common errors. Call this before recommending a model.`,
+  {},
+  async () => ({
+    content: [{ type: "text", text: JSON.stringify(getCapabilities(), null, 2) }],
+  })
+);
+
+// ── Tool 6: get_tuning_requirements ──────────────────────────────────────────
+
+server.tool(
+  "get_tuning_requirements",
+  `Returns what must be tuned before a migrated call site is considered done: the prompt
+surface (rubrics / entity descriptions / tool descriptions / instructions), the metric to
+optimize, minimum sample size, the levers to try first, and the baseline to compare against.
+Prompts written for another model (GPT, Claude, Jev, ...) are drafts and do not transfer:
+tuning happens BEFORE the eval and before integration sign-off. Omit opportunity_type for all models.`,
+  {
+    opportunity_type: z
+      .enum(OPPORTUNITY_TYPES)
+      .optional()
+      .describe("Filter to one model. Omit for all."),
+  },
+  async ({ opportunity_type }) => ({
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify(getTuningRequirements(opportunity_type), null, 2),
+      },
+    ],
+  })
 );
 
 // ── Tool 4: save_migration_report ─────────────────────────────────────────────

@@ -243,3 +243,126 @@ export function getExtensionsForLanguage(
     return TS_JS_EXTENSIONS;
   return [...PYTHON_EXTENSIONS, ...TS_JS_EXTENSIONS];
 }
+
+// ── Task-shape signals ───────────────────────────────────────────────────────
+// Provider patterns find *where* an LLM is called. These find *what the call
+// is doing* so the right ScaleDown model (and template variant) is chosen.
+
+export interface FeaturePattern {
+  id: string;
+  /** opportunity type this signal points to, or a delivery mode */
+  suggests: string;
+  template_variant?: string;
+  description: string;
+  /** grep -E patterns; a hit near an LLM call site is a signal, not proof */
+  patterns: string[];
+  /** read the surrounding code before concluding */
+  caveat: string;
+}
+
+export const FEATURE_PATTERNS: FeaturePattern[] = [
+  {
+    id: "tool_calling",
+    suggests: "tool_routing",
+    description: "LLM picks a function/tool and fills its arguments",
+    patterns: [
+      "tools[[:space:]]*=",
+      "tools:[[:space:]]",
+      "tool_choice",
+      "tool_calls",
+      "bind_tools|bindTools",
+      "create_react_agent|createReactAgent|AgentExecutor|create_tool_calling_agent",
+      "function_call(ing)?s?\\b",
+      "toolCalls|toolChoice",
+      "tool_use",
+    ],
+    caveat:
+      "Only a fit if the call's job is routing + argument filling. Needs parallel calls, streaming, or the same call also writes the final prose answer? Not a fit (see not_a_fit).",
+  },
+  {
+    id: "structured_output",
+    suggests: "extraction",
+    description: "LLM returns JSON / typed objects parsed from text",
+    patterns: [
+      "response_format",
+      "json_object|json_schema",
+      "with_structured_output|withStructuredOutput",
+      "generateObject|streamObject",
+      "PydanticOutputParser|JsonOutputParser|StructuredOutputParser",
+      "instructor\\.|from instructor",
+      "json\\.loads\\(.*(content|text)",
+    ],
+    caveat:
+      "Fits extraction when values are found in the input. If the model must compute or infer values, or the enum/label fields are the real task, consider classification or keep the LLM.",
+  },
+  {
+    id: "jev_decisions",
+    suggests: "classification",
+    template_variant: "decisions",
+    description: "TypeSafe Jev / OpenRouter Decisions API (choice, noul, score)",
+    patterns: [
+      "api/alpha/decisions",
+      "\\bjev\\b|typesafe",
+      "[\"']type[\"']:[[:space:]]*[\"'](choice|noul|score)[\"']",
+    ],
+    caveat:
+      "Endpoint can be swapped, but the criteria/instructions were written for another model: rewrite as rubrics and tune before shipping.",
+  },
+  {
+    id: "bulk_processing",
+    suggests: "batch",
+    template_variant: "batch",
+    description: "Many LLM calls over a backlog (latency-insensitive)",
+    patterns: [
+      "asyncio\\.gather|Promise\\.all|ThreadPoolExecutor|ProcessPoolExecutor|p-limit|pLimit",
+      "batches\\.create|batch\\.create|create_batch|/v1/batches",
+      "for .* in .*(docs|documents|tickets|rows|records|items)",
+    ],
+    caveat:
+      "Use /v1/batches (max 50 per batch; extract/summarize/classify) only when users are not waiting on the result.",
+  },
+  {
+    id: "vision_or_ocr",
+    suggests: "document_input",
+    template_variant: "document",
+    description: "Image / PDF input via a vision LLM or an OCR step feeding an LLM",
+    patterns: [
+      "image_url|input_image|inline_data|base64",
+      "textract|pytesseract|tesseract|easyocr|pdfplumber|PyPDF2|pypdf|fitz\\.open",
+      "document_mime_type|application/pdf|image/(jpeg|png|tiff)",
+    ],
+    caveat:
+      "extract / classify / summarize / toolcall can take the file directly (JPEG, PNG, TIFF, PDF), replacing OCR + LLM.",
+  },
+  {
+    id: "classification_shape",
+    suggests: "classification",
+    description: "Prompt asks the model to pick from a fixed label set",
+    patterns: [
+      "classif(y|ication)|categori[sz]e|sentiment|intent|moderat|triage|route (the|this)",
+      "one of:|choose (one|from)|reply with (just|only) the (label|category)",
+    ],
+    caveat: "Check that the label set is stable and <= 20 labels.",
+  },
+  {
+    id: "summarization_shape",
+    suggests: "summarization",
+    description: "Prompt asks the model to condense text",
+    patterns: ["summari[sz]e|tl;?dr|condense|key points|digest"],
+    caveat: "Output must fit within 1000 tokens.",
+  },
+  {
+    id: "rag_context",
+    suggests: "compression",
+    description: "Retrieved or historical context stuffed into a prompt",
+    patterns: [
+      "retriev(er|al)|similarity_search|as_retriever|vector_?store|query_engine|top_k",
+      "chat_history|conversation_history|memory\\.",
+    ],
+    caveat: "Only worth compressing when the context is large (hundreds of tokens or more).",
+  },
+];
+
+export function getFeaturePatterns(): FeaturePattern[] {
+  return FEATURE_PATTERNS;
+}

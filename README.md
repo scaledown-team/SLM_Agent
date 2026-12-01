@@ -6,14 +6,42 @@ An MCP server + Claude Code plugin that scans your codebase for AI API calls and
 
 ## What it does
 
-1. **Evaluates** — scans your project for OpenAI, Anthropic, LangChain, LlamaIndex, Cohere, and other AI API calls
-2. **Plans** — generates a structured migration plan showing which ScaleDown SLM fits each call site:
-   - `sd_compress` — reduce context tokens 50–70% before calling your LLM (for RAG, long docs)
-   - `sd_classify` — replace frontier LLM classification calls (~95% cheaper)
-   - `sd_extract` — replace frontier LLM entity extraction calls (~95% cheaper)
-   - `sd_summarize` — replace frontier LLM summarization calls (~90% cheaper)
-3. **Migrates** — applies the changes to your code with your approval, adapting to your real variable names
-4. **Optimizes** — tunes the prompt you pass to a ScaleDown SLM against your own sample data and benchmarks it against the frontier-model output it replaced, with a reproducible eval
+1. **Evaluates**: scans your project for OpenAI, Anthropic, LangChain, LlamaIndex, Cohere, Google GenAI and Vercel AI SDK calls and works out what each call is really doing.
+2. **Plans**: maps each call site to the ScaleDown model that fits, and flags what is **not** a fit:
+   - `sd_toolcall`: replace LLM tool/function-routing calls with schema-valid tool calls (~750 ms, $0.05/1M input, $0 output)
+   - `sd_classify`: replace frontier LLM classification calls (~95% cheaper); also the Jev-compatible Decisions API
+   - `sd_extract`: replace frontier LLM entity / structured-output extraction (~95% cheaper), including images and PDFs
+   - `sd_summarize`: replace frontier LLM summarization calls (~90% cheaper)
+   - `sd_compress`: reduce context tokens 50-70% before your LLM call (RAG, long docs)
+3. **Tunes**: rewrites and optimizes the prompts, rubrics and tool descriptions against **your** data *before* anything ships (see below).
+4. **Migrates**: applies the changes to your code with your approval, adapting to your real variable names.
+5. **Verifies**: runs one real request per migrated call site.
+
+### Prompts written for another model do not transfer
+
+A prompt, rubric or tool description written for GPT, Claude or **Jev** is a draft for a ScaleDown
+model. If you are moving off Jev or another decision model, do **not** reuse your old criteria
+as-is: the agent rewrites them as ScaleDown rubrics and runs `optimize` against your own samples,
+using your current model's outputs as the baseline. Every call site shows as **Untuned** in
+`scaledown-report.md` until that has run, and untuned integrations carry a
+`TODO(scaledown): UNTUNED DRAFT` marker in the code.
+
+```
+Discover -> Plan -> Tune (gate) -> Eval vs. baseline -> Migrate -> Verify
+```
+
+## Quickstart (3 steps)
+
+```bash
+export SCALEDOWN_API_KEY=...          # free key + 50M tokens: https://scaledown.ai/dashboard
+```
+```
+/slm-agent:evaluate                   # 1. find calls, write scaledown-report.md, tune prompts, migrate
+/slm-agent:optimize                   # 2. (re)tune one call site's prompt against your own samples
+```
+Then run your app. The API is served from `https://api.scaledown.ai`; the chat-completions models
+(`extract`, `summarize`, `toolcall`) are OpenAI-compatible under `https://api.scaledown.ai/v1`, so an
+unmodified OpenAI SDK works with only the base URL, key and model changed.
 
 ## Installation
 
@@ -99,12 +127,14 @@ Then configure your MCP client to run: `scaledown-agent`
 
 ## MCP Tools
 
-The server exposes four tools that any MCP-compatible AI assistant can call:
+The server exposes six tools that any MCP-compatible AI assistant can call:
 
 | Tool | Description |
 |---|---|
-| `get_ai_detection_patterns` | Returns grep-compatible regex patterns for all supported AI providers |
-| `get_integration_template` | Returns before/after code showing exactly how to integrate ScaleDown |
+| `get_ai_detection_patterns` | Returns grep-compatible regex patterns for all supported AI providers, plus task-shape signals (tool calling, structured output, Jev, bulk loops, image/PDF input) |
+| `get_integration_template` | Returns before/after code for a model + provider + language, with optional `variant` (`sdk`, `schema`, `document`, `multilabel`, `batch`, `decisions`). Every template is an untuned draft |
+| `get_scaledown_capabilities` | Docs-derived models, endpoints, limits, accepted inputs, pricing and what is NOT a fit |
+| `get_tuning_requirements` | The metric, sample size and levers to tune per model before shipping |
 | `generate_migration_plan` | Generates a full structured markdown migration plan from a list of findings |
 | `save_migration_report` | Writes the migration plan markdown to `scaledown-report.md` in the user's project root |
 
@@ -116,9 +146,11 @@ After evaluation, a file named **`scaledown-report.md`** is saved in your projec
 |---|---|
 | **Summary table** | Files scanned, files with AI calls, total opportunities, providers detected |
 | **Complexity breakdown** | Count of calls at each complexity level (trivial → highly_complex) |
-| **Per-opportunity sections** | Files, line numbers, complexity score, confidence level, and action for each of `sd_classify` / `sd_extract` / `sd_summarize` / `sd_compress` |
+| **Prompt tuning status** | Per call site: Untuned / Tuned / Waived. Nothing is Ready until tuned |
+| **Per-opportunity sections** | Files, line numbers, complexity score, confidence level, and action for each of `sd_toolcall` / `sd_classify` / `sd_extract` / `sd_summarize` / `sd_compress` |
+| **Limits and non-fits** | Per-model limits (one tool call per response, 20 labels, 1000 summary tokens, ...) and what to keep on a frontier LLM |
 | **Complex call decompositions** | For calls scoring 3+/5, a step-by-step breakdown showing which sub-tasks can move to a ScaleDown SLM and which still need a frontier LLM |
-| **HTTP API reference** | Exact request/response shapes for all four ScaleDown endpoints (`/classify`, `/compress/raw/`, and `/v1/chat/completions` for extract and summarize) |
+| **HTTP API reference** | Request/response shapes for `/classify`, `/v1/scaledown`, `/v1/batches`, `/compress/raw/` and `/v1/chat/completions` (extract, summarize, toolcall), plus errors and retry guidance |
 
 The report header looks like:
 
@@ -146,12 +178,13 @@ The report header looks like:
 
 ## Prompt optimization (`/slm-agent:optimize`)
 
-Migrating a call to `sd_extract` / `sd_classify` / `sd_summarize` / `sd_compress`
-is step one. Step two is making the SLM's output match — or beat — the frontier
+Migrating a call to `sd_extract` / `sd_classify` / `sd_summarize` / `sd_toolcall` / `sd_compress`
+is only half the job. The other half, which `evaluate` runs *before* it signs off a migration, is making the SLM's output match — or beat — the frontier
 model it replaced, on **your** data. The `optimize` skill runs that loop. It is
 general: it adapts the eval metric to your task type (Macro-F1 + confusion matrix
 for classification, per-field precision/recall for extraction, ROUGE/faithfulness
-for summarization, ratio + downstream correctness for compression) and to your own
+for summarization, tool-name accuracy + argument match for toolcall, ratio + downstream
+correctness for compression) and to your own
 success criterion.
 
 1. **Collects** your ScaleDown API key (read from the environment, never written
@@ -178,6 +211,32 @@ to the ScaleDown endpoint you provide a key for.
 export SCALEDOWN_API_KEY=...
 /slm-agent:optimize
 ```
+
+## Integration flavours
+
+| Variant | Use when |
+|---|---|
+| `http` (default) | Plain HTTP helper with 429/502/503 backoff; no SDK needed |
+| `sdk` | You already use the OpenAI SDK: point it at `https://api.scaledown.ai/v1` |
+| `schema` | Structured output with nested objects, lists, enums (extract `json_schema` + classification keys) |
+| `document` | Photos, scans, PDFs sent directly (extract, classify, summarize, toolcall) instead of OCR + LLM |
+| `multilabel` | Several independent tags per input |
+| `batch` | Backlogs: `/v1/batches` (max 50 per batch) or `/classify` `chunks` |
+| `decisions` | Moving off Jev: same request shape, rewritten and tuned criteria |
+
+## Troubleshooting
+
+| Symptom | Cause / fix |
+|---|---|
+| 401 / 403 | Key missing or wrong. Send it as `x-api-key` (chat completions also accepts `Authorization: Bearer`) |
+| 404 | Wrong path. Use `/classify`, `/compress/raw/` (trailing slash), `/v1/chat/completions`, `/v1/scaledown`, `/v1/batches` |
+| 400 on toolcall | `stream`, `response_format`, `tool_choice: "none"`, empty `tools`, duplicate tool names or more than 64 tools |
+| 400 on batch | More than 50 items, or `model` not `extract` / `summarize` / `classify` |
+| 422 on classify / extract | Labels need `name` + `rubric` (max 20; 16 multi-label); classification keys need 2-20 labels; unreadable file |
+| 429 / 502 / 503 | Transient. The templates retry with exponential backoff; do not fall back to a guess |
+| `finish_reason: "length"` on summarize | The 1000-token cap was hit; tighten the instructions or shorten the input |
+| Empty `entities` | Phrase descriptions as instructions ("Find the ..."), check the `threshold`, and tune with `optimize` |
+| Quality worse than your old model | You probably reused the old prompt. Run `/slm-agent:optimize` |
 
 ## Supported providers
 

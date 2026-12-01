@@ -2,7 +2,7 @@
   "$schema": "https://code.claude.com/schemas/marketplace.json",
   "name": "scaledown",
   "displayName": "ScaleDown",
-  "description": "Official ScaleDown plugins for Claude Code. Reduce AI API costs by up to 95% using task-specific SLMs for classification, extraction, summarization, and context compression.",
+  "description": "Official ScaleDown plugins for Claude Code. Reduce AI API costs by up to 95% using task-specific models for tool calling, classification, extraction, summarization, and context compression.",
   "owner": {
     "name": "ScaleDown",
     "email": "soham@scaledown.ai"
@@ -21,8 +21,8 @@
         "./skills/evaluate",
         "./skills/optimize"
       ],
-      "description": "Scans your codebase for AI API calls and generates a migration plan showing exactly where and how to replace expensive LLM calls with task-specific SLMs — up to 95% cheaper, then optimizes your ScaleDown prompts against your own data. No data from your codebase is ever sent to ScaleDown servers.",
-      "version": "0.1.9",
+      "description": "Scans your codebase for AI API calls and generates a migration plan showing exactly where and how to replace expensive LLM calls with task-specific ScaleDown models (toolcall, classify, extract, summarize, compress) — up to 95% cheaper, then optimizes your ScaleDown prompts against your own data. No data from your codebase is ever sent to ScaleDown servers.",
+      "version": "0.2.0",
       "author": {
         "name": "ScaleDown",
         "email": "soham@scaledown.ai"
