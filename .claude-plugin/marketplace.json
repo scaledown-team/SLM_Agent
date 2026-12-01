@@ -10,8 +10,8 @@
   "homepage": "https://scaledown.ai",
   "plugins": [
     {
-      "name": "scaledown-agent",
-      "displayName": "ScaleDown Agent",
+      "name": "slm-agent",
+      "displayName": "SLM Agent",
       "source": {
         "source": "url",
         "url": "https://github.com/scaledown-team/SLM_Agent.git",

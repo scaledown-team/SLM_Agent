@@ -286,7 +286,7 @@ ${complexRows}
     const untuned = report.findings.filter((f) => f.tuning_status === "untuned").length;
     md += `## Prompt tuning status
 
-> **Do not ship prompts, rubrics or tool descriptions written for another model as-is** (GPT, Claude, Jev, ...). They are drafts. Run \`/scaledown-agent:optimize\` on each call site against your own samples, then use the tuned winner. A call site is only **Ready** once it is Tuned (or you explicitly waive tuning).
+> **Do not ship prompts, rubrics or tool descriptions written for another model as-is** (GPT, Claude, Jev, ...). They are drafts. Run \`/slm-agent:optimize\` on each call site against your own samples, then use the tuned winner. A call site is only **Ready** once it is Tuned (or you explicitly waive tuning).
 
 **${untuned} of ${report.findings.length} call sites are untuned.**
 

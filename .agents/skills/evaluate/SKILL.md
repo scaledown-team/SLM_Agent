@@ -14,12 +14,12 @@ allowed-tools:
   - Glob
   - Grep
   # Tool names when installed as the Claude Code plugin
-  - mcp__plugin_scaledown-agent_scaledown-migration-agent__get_ai_detection_patterns
-  - mcp__plugin_scaledown-agent_scaledown-migration-agent__get_integration_template
-  - mcp__plugin_scaledown-agent_scaledown-migration-agent__generate_migration_plan
-  - mcp__plugin_scaledown-agent_scaledown-migration-agent__save_migration_report
-  - mcp__plugin_scaledown-agent_scaledown-migration-agent__get_scaledown_capabilities
-  - mcp__plugin_scaledown-agent_scaledown-migration-agent__get_tuning_requirements
+  - mcp__plugin_slm-agent_scaledown-migration-agent__get_ai_detection_patterns
+  - mcp__plugin_slm-agent_scaledown-migration-agent__get_integration_template
+  - mcp__plugin_slm-agent_scaledown-migration-agent__generate_migration_plan
+  - mcp__plugin_slm-agent_scaledown-migration-agent__save_migration_report
+  - mcp__plugin_slm-agent_scaledown-migration-agent__get_scaledown_capabilities
+  - mcp__plugin_slm-agent_scaledown-migration-agent__get_tuning_requirements
   # Tool names when the MCP server is added by hand as "scaledown-migration-agent"
   - mcp__scaledown-migration-agent__get_ai_detection_patterns
   - mcp__scaledown-migration-agent__get_integration_template
@@ -51,7 +51,7 @@ classification model must not reuse their old prompts as-is. The flow is:
 
 Discover → Plan → **Tune (gate)** → Eval vs. baseline → Migrate → Verify
 
-Every call site is `Untuned` in the report until `/scaledown-agent:optimize` has produced a winning
+Every call site is `Untuned` in the report until `/slm-agent:optimize` has produced a winning
 prompt for it (or the user explicitly waives tuning). Integrations written before tuning carry a
 `TODO(scaledown): UNTUNED DRAFT` marker, and a site is not "done" while it has one.
 
@@ -353,7 +353,7 @@ migration with untuned prompts unless the user waives tuning explicitly.
      only as the starting point and as the baseline."
    - extraction → descriptions written as instructions ("Find the full name of …")
    - toolcall → tool and parameter descriptions with formats and enums, plus a disambiguation system message
-3. Hand off to the **optimize** skill (`/scaledown-agent:optimize`) with the baseline source from Phase 2
+3. Hand off to the **optimize** skill (`/slm-agent:optimize`) with the baseline source from Phase 2
    (`baseline_available`). It builds samples, runs the reproducible eval against the frontier/Jev
    output, and iterates the prompt. Wait for `scaledown-eval/optimization-report.md`.
 4. Re-run `generate_migration_plan` with `tuning_status: "tuned"` and `tuning_report` for the
